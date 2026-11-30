@@ -1,6 +1,11 @@
-# 锁定 platform 与 IPHONEOS_DEPLOYMENT_TARGET（13.0）一致；缺省时
-# CocoaPods 会自动赋 15.0，与工程 target 不一致（pod install 警告）。
-platform :ios, '13.0'
+# 锁定 platform 与 IPHONEOS_DEPLOYMENT_TARGET 一致。
+#
+# 2026-11-30 起对齐到 15.0：Flutter 3.47.9 引擎的最低要求就是 15.0，工程原先
+# 停在 13.0，每次 pod install 后 Flutter 都会临时「Upgrading project.pbxproj」
+# 把 target 改写一遍。引入 flutter_inappwebview 后，这次改写让
+# `--no-codesign` 失效（xcodebuild 编译 220s 全做完，最后在签名环节报
+# requires a selected Development Team）。主动对齐后 Flutter 不再改写工程文件。
+platform :ios, '15.0'
 
 # CocoaPods analytics sends network stats synchronously affecting flutter build latency.
 ENV['COCOAPODS_DISABLE_STATS'] = 'true'
@@ -37,8 +42,34 @@ target 'Runner' do
   end
 end
 
+def s1_disable_signing(config)
+  config.build_settings['CODE_SIGNING_ALLOWED'] = 'NO'
+  config.build_settings['CODE_SIGNING_REQUIRED'] = 'NO'
+  config.build_settings['CODE_SIGN_IDENTITY'] = ''
+  config.build_settings['DEVELOPMENT_TEAM'] = ''
+end
+
 post_install do |installer|
   installer.pods_project.targets.each do |target|
     flutter_additional_ios_build_settings(target)
+    target.build_configurations.each do |config|
+      # 未签名 CI 包：pod 里的 framework（含 flutter_inappwebview 的
+      # xcframework）不参与签名，否则 xcodebuild 会要求 Development Team。
+      s1_disable_signing(config)
+    end
+  end
+
+  # 宿主工程同理兜底：`flutter build ios --no-codesign` 本会传
+  # CODE_SIGNING_ALLOWED=NO，但 pod install 后 Xcode 可能按 pod 的新约束
+  # 重建 target 设置把它吃掉。
+  installer.aggregate_targets.each do |aggregate|
+    user_project = aggregate.user_project
+    next if user_project.nil?
+    user_project.native_targets.each do |native_target|
+      native_target.build_configurations.each do |config|
+        s1_disable_signing(config)
+      end
+    end
+    user_project.save
   end
 end
