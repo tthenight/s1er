@@ -40,7 +40,10 @@ jobs:
       - name: Setup Flutter
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
-          channel: stable
+          # 与 ios-unsigned-ipa.yml 同锁 3.47.9：flutter-action 的 channel 优先于
+          # flutter-version，写 stable 会装最新版；Flutter 3.50.0 在 --no-codesign 下
+          # 误报 requires Development Team。
+          flutter-version: '3.47.9'
           cache: true
 
       - name: Flutter version
