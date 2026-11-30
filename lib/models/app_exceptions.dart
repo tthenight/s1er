@@ -62,26 +62,14 @@ class UpdateCheckException implements Exception {
   String toString() => message;
 }
 
-/// 论坛接入了阿里云 ESA 人机验证：接口返回 HTTP 200 + 滑块验证页 HTML。
-///
-/// 纯 Dart 跑不了滑块脚本，只能交给内置 WebView 由用户本人完成验证，
-/// 再把验证通过后颁发的 HttpOnly Cookie（`acw_sc__v3` / `acw_tc` /
-/// `cdn_sec_tc`）同步回 [S1HttpClient] 的 CookieJar。
 class HumanVerificationRequiredException implements Exception {
   const HumanVerificationRequiredException({
-    this.challengeUrl = '',
-    this.userCancelled = false,
+    this.requestUri,
+    this.message = 'Stage1st 需要进行人机安全验证',
   });
 
-  /// 被拦截的原始请求地址，用于验证完成后重试。
-  final String challengeUrl;
-
-  /// 用户主动关闭了验证页（区别于「验证没通过」）。
-  final bool userCancelled;
-
-  String get message => userCancelled
-      ? '论坛要求人机验证，未完成验证无法加载'
-      : '论坛要求人机验证，请完成验证后重试';
+  final Uri? requestUri;
+  final String message;
 
   @override
   String toString() => message;
