@@ -7,6 +7,8 @@ import '../config/constants.dart';
 import '../services/esa_challenge.dart';
 import '../services/http_client.dart';
 import '../services/human_verification_gateway.dart';
+import '../services/human_verification_gateway_io.dart'
+    show readForumCookiesFromWebView;
 
 /// 内置 WebView 人机验证页。
 ///
