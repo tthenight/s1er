@@ -20,6 +20,10 @@ dependencies:
   go_router: ^17.0.0
   html: ^0.15.4
   url_launcher: ^6.2.5
+  # 论坛的阿里云 ESA 人机验证只能由用户在本机 WebView 里完成；验证通过后
+  # 的通行 Cookie 是 HttpOnly，必须用原生 CookieManager 读（见
+  # lib/services/human_verification_gateway_io.dart）。
+  flutter_inappwebview: ^6.1.5
   flutter_html: ^3.0.0
   package_info_plus: ^10.2.0
   talker_flutter: ^5.1.17

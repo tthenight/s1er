@@ -13,8 +13,10 @@ import '../config/env_config.dart';
 import '../config/resource_domains.dart';
 import 'formhash_service.dart';
 import 'encrypted_cookie_storage.dart';
+import 'esa_challenge.dart';
 import 'talker.dart';
 import '../models/app_exceptions.dart';
+import '../providers/human_verification_provider.dart';
 import 's1_http_event.dart';
 import '../utils/server_notice.dart';
 import '../utils/discuz_error_body.dart';
@@ -184,6 +186,14 @@ class S1HttpClient {
           handler.next(options);
         },
         onResponse: (response, handler) {
+          // 论坛开着 ESA 人机验证时，所有接口（含 Mobile API）都会以
+          // HTTP 200 + HTML 滑块页返回。这里先识别，再交给全局闸门等用户
+          // 完成验证，然后自动重试一次；否则上层只会拿到一段 HTML 去
+          // jsonDecode，报「数据解析失败」，用户完全不知道发生了什么。
+          if (EsaChallenge.matchesResponse(response)) {
+            unawaited(_resolveEsaChallenge(response, handler));
+            return;
+          }
           final formhash = FormhashExtractor.fromApiResponse(response.data);
           if (formhash != null) {
             _read(formhashProvider.notifier).update(formhash);
@@ -245,6 +255,88 @@ class S1HttpClient {
     if (options.responseType == ResponseType.bytes) return true;
     final flag = options.extra['s1Media'];
     return flag == true;
+  }
+
+  /// 一次请求最多因验证重试一次。带这个标记还撞上验证页，说明验证没通过
+  /// （或刚过就被再次拦），直接报错而不是无限重试。
+  static const String _esaRetryFlag = 's1EsaRetried';
+
+  /// 用户完成验证的最长等待时间；超时即放开闸门并报错，避免请求永久悬挂。
+  static const Duration _verificationTimeout = Duration(minutes: 3);
+
+  /// 处理 ESA 滑块拦截：等用户完成验证 → 重试原请求。
+  Future<void> _resolveEsaChallenge(
+    Response<dynamic> response,
+    ResponseInterceptorHandler handler,
+  ) async {
+    final options = response.requestOptions;
+    final url = options.uri.toString();
+
+    if (options.extra[_esaRetryFlag] == true) {
+      handler.reject(_humanVerificationError(options, response, cancelled: false));
+      return;
+    }
+
+    talker.debug('ESA 人机验证拦截：$url');
+
+    final notifier = _read(humanVerificationProvider.notifier);
+    bool passed = false;
+    try {
+      passed = await notifier.requireVerification(url).timeout(
+        _verificationTimeout,
+        onTimeout: () {
+          notifier.completeVerification(passed: false, message: '验证超时，请重试');
+          return false;
+        },
+      );
+    } catch (_) {
+      passed = false;
+    }
+
+    if (!passed) {
+      handler.reject(
+        _humanVerificationError(options, response, cancelled: true),
+      );
+      return;
+    }
+
+    // 验证通过：Cookie 已由验证页回填到 CookieJar，重放同一请求。
+    try {
+      final retried = await _dio.fetch<dynamic>(
+        options.copyWith(
+          extra: {...options.extra, _esaRetryFlag: true},
+        ),
+      );
+      handler.resolve(retried);
+    } on DioException catch (error) {
+      handler.reject(error);
+    } catch (error, stackTrace) {
+      handler.reject(
+        DioException(
+          requestOptions: options,
+          response: response,
+          type: DioExceptionType.badResponse,
+          error: error,
+          stackTrace: stackTrace,
+        ),
+      );
+    }
+  }
+
+  DioException _humanVerificationError(
+    RequestOptions options,
+    Response<dynamic> response, {
+    required bool cancelled,
+  }) {
+    return DioException(
+      requestOptions: options,
+      response: response,
+      type: DioExceptionType.badResponse,
+      error: HumanVerificationRequiredException(
+        challengeUrl: options.uri.toString(),
+        userCancelled: cancelled,
+      ),
+    );
   }
 
   /// Discuz `misc.php?mod=swfupload` 不走 formhash；勿往 multipart 旁路塞字段。

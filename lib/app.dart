@@ -38,6 +38,7 @@ import 'utils/app_messenger.dart';
 import 'utils/thread_navigation.dart';
 import 'widgets/s1_bottom_overlay_style.dart';
 import 'widgets/s1_desktop_window_frame.dart';
+import 'widgets/human_verification_host.dart';
 import 'widgets/thread_open_intent_scope.dart';
 import 'widgets/update_prompt_host.dart';
 import 'widgets/whats_new_prompt_host.dart';
@@ -317,11 +318,13 @@ class _S1AppState extends ConsumerState<S1App> with WidgetsBindingObserver {
                 textScaleFactor,
               ),
             ),
-            child: S1BottomOverlayStyle(
-              child: S1DesktopWindowFrame(
-                child: UpdatePromptHost(
-                  child: WhatsNewPromptHost(
-                    child: child!,
+            child: HumanVerificationHost(
+              child: S1BottomOverlayStyle(
+                child: S1DesktopWindowFrame(
+                  child: UpdatePromptHost(
+                    child: WhatsNewPromptHost(
+                      child: child!,
+                    ),
                   ),
                 ),
               ),

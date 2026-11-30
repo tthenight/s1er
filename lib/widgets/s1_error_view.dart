@@ -37,6 +37,9 @@ class S1ErrorView extends StatelessWidget {
     final effective = unwrapServerNotice(error);
     final isLogin = effective is LoginRequiredException;
     final isMaintenance = effective is ServerMaintenanceException;
+    // 论坛开着阿里云 ESA 人机验证：不是网络故障，也不是解析失败，
+    // 要引导用户去完成滑块而不是反复点重试。
+    final isVerification = effective is HumanVerificationRequiredException;
     // 技术细节默认折叠：普通用户只看到「加载失败 + 重试」，开发者可展开查看
     // 服务端原文（5xx 原因 / 未预期的异常类型）。
     final diagnostic = _diagnosticOf(effective);
@@ -53,11 +56,13 @@ class S1ErrorView extends StatelessWidget {
                   ? Icons.lock_outline
                   : isMaintenance
                       ? Icons.build_circle_outlined
-                      : Icons.error_outline,
+                      : isVerification
+                          ? Icons.verified_user_outlined
+                          : Icons.error_outline,
               size: 64,
               color: isLogin
                   ? scheme.onSurfaceVariant
-                  : isMaintenance
+                  : isMaintenance || isVerification
                       ? scheme.tertiary
                       : scheme.error,
             ),
@@ -67,7 +72,9 @@ class S1ErrorView extends StatelessWidget {
                   ? '请先登录'
                   : isMaintenance
                       ? '论坛维护中'
-                      : '加载失败',
+                      : isVerification
+                          ? '需要人机验证'
+                          : '加载失败',
               style: textTheme.titleMedium,
             ),
             const SizedBox(height: 8),

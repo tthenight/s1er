@@ -17,11 +17,14 @@ String friendlyError(Object error, [String? context, StackTrace? stackTrace]) {
 
 /// [S1HttpClient] 会把错误体内可提取的服务器公告包成
 /// `DioException(error: ServerMaintenanceException)`，5xx 无公告时包成
-/// `DioException(error: ServerBusyException)`；展示层统一先解包。
+/// `DioException(error: ServerBusyException)`，撞上人机验证时包成
+/// `DioException(error: HumanVerificationRequiredException)`；展示层统一先解包。
 Object unwrapServerNotice(Object error) {
   if (error is DioException) {
     final inner = error.error;
-    if (inner is ServerMaintenanceException || inner is ServerBusyException) {
+    if (inner is ServerMaintenanceException ||
+        inner is ServerBusyException ||
+        inner is HumanVerificationRequiredException) {
       return inner!;
     }
   }
@@ -35,6 +38,9 @@ String userFacingError(Object error) {
     return effective.message;
   }
   if (effective is ServerBusyException) {
+    return effective.message;
+  }
+  if (effective is HumanVerificationRequiredException) {
     return effective.message;
   }
 
