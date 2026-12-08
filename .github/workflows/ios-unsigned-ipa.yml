@@ -35,13 +35,12 @@ concurrency:
 
 jobs:
   build-unsigned-ipa:
-    # 2026-12-08：macos-latest 现在指向 macos-26 arm64 镜像，那批机器长期缺货，
-    # 排队约 15 分钟后被 GitHub 以 "not acquired by Runner of type hosted"
-    # 直接 cancelled（零步骤）。
-    # 注意：macos-15 这个标签同样落在 arm64 池子里（job annotation 里官方原话就是
-    # "jobs targeting macOS arm64 runners may experience longer queue times"），换成它没用。
-    # 只有 macos-14 / macos-13 是 Intel x64 池子，容量充足，所以这里钉 macos-14。
-    runs-on: macos-14
+    # 2026-12-08：macos-latest 指向 macOS 26 arm64，macos-15 / macos-14 也全落在 arm64 池，
+    # 那批机器严重缺货：排队约 15 分钟后被 GitHub 以 "not acquired by Runner of type hosted"
+    # 直接 cancelled（零步骤、runner_id=0）。macos-14 更干脆报
+    # "The configuration 'macos-14-arm64-us-default' is not supported"。
+    # 只剩 Intel x64 池可用：macos-15-intel（macos-13 已退役）。
+    runs-on: macos-15-intel
     timeout-minutes: 60
 
     steps:
