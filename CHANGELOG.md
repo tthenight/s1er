@@ -5,6 +5,46 @@ All notable changes to S1er will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.18.0] - 2026-12-06
+
+### Added
+
+- **扩展至 8 套内置主题配色**（#65）：在原有暖沙、雾玫、雾紫、冷蓝、苔绿基础上新增**赤陶**、**薄荷**与极低饱和阅读向**烟灰**（`DynamicSchemeVariant.neutral`），按 HCT 色相环均匀分布，并缓存 `ColorScheme` 实例减少重复计算。
+
+### Changed
+
+- **主题配色选择器重构**（#65）：设置页主题选择器改版为 4×2 网格布局与三色切分色盘圆片预览，直观呈现对应明暗主题的主色、强调与容器色阶及选中指示。
+
+### Fixed
+
+- **发版清单更新说明同步**：`release.ps1 manifest` 改为优先从 `whats_new.json` / `CHANGELOG.md` 自动提取当前版本更新说明写入 `latest.json`。
+
+## [0.17.2] - 2026-12-01
+
+### Fixed
+
+- **全局弹窗互斥与优先级仲裁**：新增 `AppPromptCoordinator` 统一串行化 `rootNavigatorKey` 上的安全验证页、版本升级弹窗与新功能弹窗（优先级：主动验证 > 版本升级 > 自动验证 > 新功能），彻底消除冷启动叠顶冲突；验证页关闭时增加路由栈顶校验，避免意外移除上方弹窗。
+
+### Changed
+
+- **人机安全验证全流程 UI/UX 优化**：
+  - 移动端 / macOS 在滑块通过触发二次跳转时抢先读取票据并 `stopLoading()` 截断论坛网页渲染，切换为原生「安全验证已通过 · 正在返回论坛…」过渡遮罩，消除闪现未登录网页版的问题；新增深浅主题色加载占位层、8 秒慢加载提示与中文断网/超时错误态。
+  - 精简验证页顶栏副标题并降权底部「我已完成验证」兜底按钮，聚焦滑块操作；错误页「前往验证」按钮在唤起与排队期间禁用防连点；验证通过返回主界面时统一弹出成功轻提示。
+  - Windows 原生 WebView2 验证窗口继承主窗口图标与深色标题栏，支持 DPI 自适应居中、加载/确认/通过/失败原生画布提示（`F5` 重载）及 `WEBVIEW2_UNAVAILABLE` 降级，主窗口同步展示「正在进行安全验证」伴随弹窗。
+- **升级弹窗重构**：按 Material 3 重构 `AppUpdateDialog` 布局（版本对比卡、圆角更新日志容器、错误横幅与精简底部操作栏），并在初始态直接提供「浏览器下载」「系统下载」等外部下载方式。
+
+## [0.17.1] - 2026-11-30
+
+### Fixed
+
+- **Windows 端人机安全验证无法通过与关闭闪退**：Windows 验证页改用独立的纯原生无 CDP WebView2 窗口（`com.s1er/esa_webview`），避免 `flutter_inappwebview_windows` 硬编码启用 CDP `Runtime.enable` 触发阿里云 ESA 风控；修复验证通过瞬间同步销毁导致的 COM 回调重入闪退与重入/主窗退出生命周期竞态。
+- **验证页使用真实原生 User-Agent**：取消对验证 WebView 强制伪装 iPhone Safari UA，消除桌面端与安卓端环境指纹矛盾。
+- **手动关闭与返回前抢救通行 Cookie**：全平台在用户滑完后提前点击关闭/返回时自动做一次快速 Cookie 检查（Windows 500ms / 移动端与 macOS 400ms 超时兜底），已签发新票据时自动带回主应用；iOS 禁用 `allowsBackForwardNavigationGestures` 避免左滑手势与滑块冲突。
+
+### Changed
+
+- **构建与发版提速**（#64）：开启 Windows MSVC `/MP` 多核编译、Android Gradle 并行与构建缓存，`release.ps1 build` 在 `flutter clean` 前后自动暂存复用 Windows NuGet 静态依赖包。
+
 ## [0.17.0] - 2026-11-30
 
 ### Added

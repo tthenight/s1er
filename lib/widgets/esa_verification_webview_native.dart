@@ -1,10 +1,95 @@
+import 'dart:async';
+
 import 'package:cookie_jar/cookie_jar.dart' as cj;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart' as inapp;
 
 import '../config/api_config.dart';
 import 'esa_verification_dialog.dart';
+
+const _windowsEsaChannel = MethodChannel('com.s1er/esa_webview');
+
+/// Windows 端使用独立原生无 CDP WebView2 窗口承载人机验证，避免
+/// `flutter_inappwebview_windows` 硬编码启用 CDP `Runtime.enable` 触发 ESA 风控。
+bool get usesPlatformNativeEsaWindow =>
+    !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
+
+/// 通过 Windows 原生无 CDP WebView2 弹窗完成人机验证并返回结果。
+Future<EsaNativeWindowResult> showPlatformNativeEsaVerification(
+  Uri targetUri, {
+  required bool darkMode,
+}) async {
+  try {
+    final rawList = await _windowsEsaChannel.invokeMethod<List<Object?>>(
+      'verify',
+      <String, Object>{
+        'url': targetUri.toString(),
+        'darkMode': darkMode,
+      },
+    );
+    if (rawList == null || rawList.isEmpty) {
+      return const EsaNativeWindowResult();
+    }
+    final cookies = <cj.Cookie>[];
+    for (final item in rawList) {
+      if (item is! Map) continue;
+      final name = item['name']?.toString() ?? '';
+      final value = item['value']?.toString() ?? '';
+      if (name.isEmpty || value.isEmpty) continue;
+      final cookie = cj.Cookie(name, value)
+        ..path = (item['path']?.toString().isNotEmpty ?? false)
+            ? item['path'].toString()
+            : '/'
+        ..httpOnly = item['httpOnly'] == true
+        ..secure = item['secure'] == true;
+      final domain = item['domain']?.toString();
+      if (domain != null && domain.isNotEmpty) {
+        cookie.domain = domain;
+      }
+      final expiresMs = item['expiresMs'];
+      if (expiresMs is int && expiresMs > 0) {
+        cookie.expires = DateTime.fromMillisecondsSinceEpoch(
+          expiresMs,
+          isUtc: true,
+        );
+      }
+      cookies.add(cookie);
+    }
+    return EsaNativeWindowResult(
+      cookies: cookies.isEmpty ? null : cookies,
+    );
+  } on PlatformException catch (e) {
+    debugPrint('Windows native ESA verification failed: $e');
+    if (e.code == 'WEBVIEW2_UNAVAILABLE') {
+      return EsaNativeWindowResult(
+        unavailableReason: e.message ?? 'WebView2 运行时不可用',
+      );
+    }
+    return const EsaNativeWindowResult();
+  }
+}
+
+/// 将正在显示的 Windows 原生验证窗口置前。
+Future<void> bringPlatformNativeEsaToFront() async {
+  if (!usesPlatformNativeEsaWindow) return;
+  try {
+    await _windowsEsaChannel.invokeMethod<void>('bringToFront');
+  } on PlatformException catch (e) {
+    debugPrint('Windows native ESA bringToFront failed: $e');
+  }
+}
+
+/// 关闭正在显示的 Windows 原生验证窗口（保留关闭前兜底 Cookie 检出）。
+Future<void> cancelPlatformNativeEsaVerification() async {
+  if (!usesPlatformNativeEsaWindow) return;
+  try {
+    await _windowsEsaChannel.invokeMethod<void>('cancel');
+  } on PlatformException catch (e) {
+    debugPrint('Windows native ESA cancel failed: $e');
+  }
+}
 
 /// 原生端仅 Android / iOS / macOS / Windows 支持 `flutter_inappwebview`；
 /// Linux 运行时降级到外部浏览器提示视图。
@@ -23,9 +108,10 @@ bool get isEsaWebViewSupported {
 Widget buildEsaVerificationWebView(
   BuildContext context, {
   required Uri targetUri,
-  required String userAgent,
+  required String? userAgent,
   required bool Function(String name) isEsaCookieName,
   required void Function(int progress) onProgressChanged,
+  required void Function(EsaWebViewLoadState state) onLoadStateChanged,
   required void Function(List<cj.Cookie> cookies) onVerified,
   required void Function(EsaWebViewActions actions) onActionsReady,
   required VoidCallback onOpenInBrowser,
@@ -38,6 +124,7 @@ Widget buildEsaVerificationWebView(
     userAgent: userAgent,
     isEsaCookieName: isEsaCookieName,
     onProgressChanged: onProgressChanged,
+    onLoadStateChanged: onLoadStateChanged,
     onVerified: onVerified,
     onActionsReady: onActionsReady,
   );
@@ -46,17 +133,19 @@ Widget buildEsaVerificationWebView(
 class _NativeEsaVerificationWebView extends StatefulWidget {
   const _NativeEsaVerificationWebView({
     required this.targetUri,
-    required this.userAgent,
+    this.userAgent,
     required this.isEsaCookieName,
     required this.onProgressChanged,
+    required this.onLoadStateChanged,
     required this.onVerified,
     required this.onActionsReady,
   });
 
   final Uri targetUri;
-  final String userAgent;
+  final String? userAgent;
   final bool Function(String name) isEsaCookieName;
   final void Function(int progress) onProgressChanged;
+  final void Function(EsaWebViewLoadState state) onLoadStateChanged;
   final void Function(List<cj.Cookie> cookies) onVerified;
   final void Function(EsaWebViewActions actions) onActionsReady;
 
@@ -73,6 +162,9 @@ class _NativeEsaVerificationWebViewState
   inapp.InAppWebViewController? _controller;
   bool _verified = false;
   bool _cookiesCleared = false;
+  bool _challengeSeen = false;
+  bool _hasMainFrameError = false;
+  bool _reloadingManually = false;
   String? _initialClearanceValue;
 
   @override
@@ -207,11 +299,14 @@ class _NativeEsaVerificationWebViewState
 
   Future<List<cj.Cookie>?> _checkVerificationPassed({
     bool retryOnceAfterDelay = false,
+    bool requireChallengePageExited = true,
   }) async {
-    final stillChallenge = await _isStillChallengePage();
-    if (stillChallenge) return null;
+    if (requireChallengePageExited) {
+      final stillChallenge = await _isStillChallengePage();
+      if (stillChallenge) return null;
+    }
 
-    final title = await _readPageTitle();
+    final title = requireChallengePageExited ? await _readPageTitle() : null;
     var cookies = await _readEsaCookies();
     if (hasEsaPassCookie(
       cookies,
@@ -228,8 +323,11 @@ class _NativeEsaVerificationWebViewState
     if (retryOnceAfterDelay && mounted && !_verified) {
       await Future<void>.delayed(const Duration(milliseconds: 250));
       if (!mounted || _verified) return null;
-      if (await _isStillChallengePage()) return null;
-      final retryTitle = await _readPageTitle();
+      if (requireChallengePageExited && await _isStillChallengePage()) {
+        return null;
+      }
+      final retryTitle =
+          requireChallengePageExited ? await _readPageTitle() : null;
       cookies = await _readEsaCookies();
       if (hasEsaPassCookie(
         cookies,
@@ -244,43 +342,128 @@ class _NativeEsaVerificationWebViewState
     return null;
   }
 
-  Future<void> _tryAutoComplete() async {
+  void _completeVerified(
+    List<cj.Cookie> cookies,
+    inapp.InAppWebViewController? controller,
+  ) {
     if (_verified || !mounted) return;
-    final passed = await _checkVerificationPassed(retryOnceAfterDelay: true);
-    if (passed != null && !_verified && mounted) {
-      _verified = true;
-      widget.onVerified(passed);
+    _verified = true;
+    if (controller != null) {
+      unawaited(
+        controller.stopLoading().catchError((Object _) {}),
+      );
     }
+    widget.onVerified(cookies);
+  }
+
+  /// 滑块通过触发二次跳转时抢先检查 Cookie：一旦检测到新 `acw_sc__*` 立即
+  /// `stopLoading()` 截断后续论坛网页渲染，避免闪现未登录的移动版网页并省去等待。
+  Future<void> _tryPreemptiveComplete(
+    inapp.InAppWebViewController controller,
+  ) async {
+    for (var attempt = 0; attempt < 3; attempt++) {
+      if (_verified || !mounted) return;
+      if (attempt > 0) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        if (_verified || !mounted) return;
+      }
+      final cookies = await _readEsaCookies();
+      if (_verified || !mounted) return;
+      if (hasEsaPassCookie(
+        cookies,
+        isEsaCookieName: widget.isEsaCookieName,
+        previousClearanceValue: _initialClearanceValue,
+        isStillChallengePage: false,
+      )) {
+        _completeVerified(cookies, controller);
+        return;
+      }
+    }
+  }
+
+  Future<void> _handleLoadStop(inapp.InAppWebViewController controller) async {
+    if (_verified || !mounted || _hasMainFrameError) return;
+    final stillChallenge = await _isStillChallengePage();
+    if (_verified || !mounted || _hasMainFrameError) return;
+    if (stillChallenge) {
+      _challengeSeen = true;
+      widget.onLoadStateChanged(const EsaWebViewLoadState.ready());
+      return;
+    }
+
+    final passed = await _checkVerificationPassed(
+      retryOnceAfterDelay: true,
+      requireChallengePageExited: false,
+    );
+    if (_verified || !mounted) return;
+    if (passed != null) {
+      _completeVerified(passed, controller);
+      return;
+    }
+    widget.onLoadStateChanged(const EsaWebViewLoadState.ready());
+  }
+
+  String _friendlyErrorMessage(inapp.WebResourceError error) {
+    final type = error.type;
+    if (type == inapp.WebResourceErrorType.TIMEOUT) {
+      return '连接超时，请检查网络后重新加载';
+    }
+    if (type == inapp.WebResourceErrorType.HOST_LOOKUP ||
+        type == inapp.WebResourceErrorType.CANNOT_CONNECT_TO_HOST ||
+        type == inapp.WebResourceErrorType.NOT_CONNECTED_TO_INTERNET) {
+      return '无法连接到 Stage1st，请检查网络或代理设置';
+    }
+    if (type == inapp.WebResourceErrorType.SECURE_CONNECTION_FAILED ||
+        type == inapp.WebResourceErrorType.SERVER_CERTIFICATE_UNTRUSTED) {
+      return '安全连接校验失败，请检查系统时间或网络环境';
+    }
+    return error.description.trim().isNotEmpty
+        ? '加载出错：${error.description.trim()}'
+        : '网络连接异常，请稍后重试';
   }
 
   @override
   Widget build(BuildContext context) {
     if (!_cookiesCleared) {
-      return const Center(child: CircularProgressIndicator());
+      // 外壳 EsaVerificationDialog 已显示统一主题色加载占位层，此处保持静默避免双转圈。
+      return const SizedBox.shrink();
     }
     return inapp.InAppWebView(
       initialUrlRequest: inapp.URLRequest(
         url: inapp.WebUri.uri(widget.targetUri),
       ),
       initialSettings: inapp.InAppWebViewSettings(
-        userAgent: widget.userAgent,
+        // 留空以使用各平台 WebView 真实原生 UA，避免桌面 WebView2 / Android WebView
+        // 伪装为 iPhone Safari 触发阿里云 ESA 环境指纹风控。
+        userAgent: widget.userAgent ?? '',
         javaScriptEnabled: true,
         domStorageEnabled: true,
         useShouldOverrideUrlLoading: true,
         mediaPlaybackRequiresUserGesture: true,
+        allowsBackForwardNavigationGestures: false,
       ),
       onWebViewCreated: (controller) {
         _controller = controller;
         widget.onActionsReady(
           EsaWebViewActions(
             reload: () async {
+              _hasMainFrameError = false;
+              _challengeSeen = false;
+              _reloadingManually = true;
+              widget.onLoadStateChanged(const EsaWebViewLoadState.loading());
               try {
-                await controller.reload();
+                await controller.loadUrl(
+                  urlRequest: inapp.URLRequest(
+                    url: inapp.WebUri.uri(widget.targetUri),
+                  ),
+                );
               } catch (e) {
                 debugPrint('ESA WebView reload failed: $e');
               }
             },
-            checkCookies: _checkVerificationPassed,
+            checkCookies: () => _checkVerificationPassed(
+              requireChallengePageExited: false,
+            ),
           ),
         );
       },
@@ -300,8 +483,28 @@ class _NativeEsaVerificationWebViewState
         }
         return inapp.NavigationActionPolicy.CANCEL;
       },
-      onLoadStop: (_, __) async {
-        await _tryAutoComplete();
+      onLoadStart: (controller, _) {
+        if (_verified || !mounted) return;
+        _hasMainFrameError = false;
+        if (_challengeSeen && !_reloadingManually) {
+          widget.onLoadStateChanged(const EsaWebViewLoadState.verifying());
+          unawaited(_tryPreemptiveComplete(controller));
+          return;
+        }
+        _reloadingManually = false;
+        widget.onLoadStateChanged(const EsaWebViewLoadState.loading());
+      },
+      onLoadStop: (controller, _) async {
+        await _handleLoadStop(controller);
+      },
+      onReceivedError: (_, request, error) {
+        if (_verified || !mounted) return;
+        if (request.isForMainFrame == false) return;
+        if (error.type == inapp.WebResourceErrorType.CANCELLED) return;
+        _hasMainFrameError = true;
+        widget.onLoadStateChanged(
+          EsaWebViewLoadState.error(_friendlyErrorMessage(error)),
+        );
       },
     );
   }
