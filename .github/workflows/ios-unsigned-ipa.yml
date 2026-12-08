@@ -50,6 +50,26 @@ jobs:
       - name: Show runner Xcode
         run: xcodebuild -version
 
+      # 2026-12-08：macos-15 镜像默认 Xcode 16.4（iOS 18.5 SDK），但 upstream 0.18.0 把
+      # device_info_plus 升到 13.2.0，插件里用了 iOS 26 SDK 才有的
+      # `-[NSProcessInfo isiOSAppOnVision]`，Xcode 16.4 下直接编译失败：
+      #   FPPDeviceInfoPlusPlugin.m:35:57: error: no visible @interface for
+      #   'NSProcessInfo' declares the selector 'isiOSAppOnVision'
+      # 同一个镜像里预装了 Xcode 26.x，显式切过去就能编。
+      - name: Select Xcode 26
+        run: |
+          set -euo pipefail
+          for v in 26.3 26.2 26.1.1 26.0.1; do
+            if [ -d "/Applications/Xcode_${v}.app" ]; then
+              sudo xcode-select -s "/Applications/Xcode_${v}.app"
+              echo "DEVELOPER_DIR=/Applications/Xcode_${v}.app/Contents/Developer" >> "$GITHUB_ENV"
+              echo "已切到 Xcode ${v}"
+              break
+            fi
+          done
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
