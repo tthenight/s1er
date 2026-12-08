@@ -35,7 +35,10 @@ concurrency:
 
 jobs:
   build-unsigned-ipa:
-    runs-on: macos-latest
+    # 2026-12-08：macos-latest 现在指向 macos-26 arm64 镜像，那批机器长期缺货，
+    # 排队约 15 分钟后被 GitHub 以 "not acquired by Runner of type hosted"
+    # 直接 cancelled（零步骤）。固定 macos-15 走另一个池子，起得快得多。
+    runs-on: macos-15
     timeout-minutes: 60
 
     steps:
